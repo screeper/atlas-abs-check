@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/vite.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ABS Bewehrungsliste – Compliance Check</title>
+  </head>
+  <body>
+    <div id="app">
+      <header>
+        <h1>ABS Bewehrungsliste – Compliance Check</h1>
+        <p class="subtitle">
+          Lädt eine .abs-Biegeliste (BVBS BF2D-Format) und prüft Gewicht, Geometrie und
+          Biegeradien gegen SIA 262. Alles läuft lokal im Browser, nichts wird hochgeladen.
+        </p>
+      </header>
+
+      <section id="upload-section">
+        <input type="file" id="file-input" accept=".abs,text/plain" />
+        <div id="file-meta"></div>
+      </section>
+
+      <section id="errors-section" hidden></section>
+
+      <section id="summary-section" hidden>
+        <h2>Zusammenfassung</h2>
+        <div id="overall-summary"></div>
+      </section>
+
+      <section id="positions-section" hidden>
+        <h2>Positionen</h2>
+        <p class="hint">Klicken Sie auf eine Zeile für die Geometrie-Detailansicht.</p>
+        <div id="positions-table"></div>
+      </section>
+
+      <section id="detail-section" hidden>
+        <h2 id="detail-title" hidden></h2>
+        <div id="detail-content"></div>
+      </section>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

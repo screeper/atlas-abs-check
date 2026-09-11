@@ -1,38 +1,93 @@
-import type { AbsRecord, GeometrySegment, ParseError, ParseResult } from './types';
+import type {
+  AbsFormat,
+  AbsRecord,
+  GeometryElement,
+  MatBarBlock,
+  ParseError,
+  ParseResult,
+  Vec3,
+} from './types';
+
+const SUPPORTED_FORMATS: AbsFormat[] = ['BF2D', 'BF3D', 'BFMA'];
 
 /**
- * Parses geometry tokens (between the 'G' and 'C' fields) into segments.
+ * Parses BF2D geometry tokens into elements (BVBS-Richtlinie 3.1 Geometrieblock).
  *
- * BVBS grammar: l (r? w l)* (r? w)?
- * 'l' = leg length, 'w' = angle of the following bend, 'r' = radius of that bend
- * (radius is always specified BEFORE the angle it belongs to).
+ * Grammar: 'l' = straight leg, 'w' = angle. A 'w' directly preceded by an 'r'
+ * forms a radially bent leg (arc with inner radius r and opening angle w); a
+ * 'w' on its own is a corner bend using the header mandrel. This keeps chains
+ * like "l400@w45@r400@w90@w45@l400" (bend, arc, bend — spec example 5) intact.
  */
-function parseGeometry(tokens: string[]): GeometrySegment[] {
-  const segments: GeometrySegment[] = [];
-  let current: GeometrySegment | null = null;
-  let pendingRadius: number | undefined;
+class Geometry2dBuilder {
+  readonly elements: GeometryElement[] = [];
+  private pendingRadius: number | null = null;
 
-  for (const tok of tokens) {
-    const prefix = tok[0];
-    const value = parseFloat(tok.slice(1));
+  add(prefix: string, value: number): void {
     if (prefix === 'l') {
-      if (current) segments.push(current);
-      current = { length: value };
+      this.elements.push({ kind: 'leg', length: value });
     } else if (prefix === 'r') {
-      pendingRadius = value;
+      this.pendingRadius = value;
     } else if (prefix === 'w') {
-      if (current) {
-        current.bendAfter = { angle: value, radius: pendingRadius };
+      if (this.pendingRadius !== null) {
+        this.elements.push({ kind: 'arc', angle: value, radius: this.pendingRadius });
+        this.pendingRadius = null;
+      } else {
+        this.elements.push({ kind: 'bend', angle: value });
       }
-      pendingRadius = undefined;
+    }
+    // 'c' (last length of staggered reinforcement) is ignored.
+  }
+}
+
+/** Collects BF3D axis deltas; a component key restarting the x→y→z order opens a new vector. */
+class Geometry3dBuilder {
+  readonly vectors: Vec3[] = [];
+  private current: Partial<Vec3> = {};
+
+  private static order: Record<string, number> = { x: 0, y: 1, z: 2 };
+
+  add(prefix: string, value: number): void {
+    const ord = Geometry3dBuilder.order[prefix];
+    if (ord === undefined) return;
+    const keys = Object.keys(this.current);
+    const lastOrd = keys.length > 0 ? Math.max(...keys.map((k) => Geometry3dBuilder.order[k])) : -1;
+    if (ord <= lastOrd) this.flush();
+    this.current[prefix as keyof Vec3] = value;
+  }
+
+  flush(): void {
+    if (Object.keys(this.current).length > 0) {
+      this.vectors.push({ x: this.current.x ?? 0, y: this.current.y ?? 0, z: this.current.z ?? 0 });
+      this.current = {};
     }
   }
-  if (current) segments.push(current);
-  return segments;
+}
+
+/** Splits "175;175" into [175, 175]. */
+function parsePair(raw: string): number[] {
+  return raw
+    .split(';')
+    .filter((s) => s.length > 0)
+    .map((s) => parseFloat(s));
+}
+
+/** Expands "25,1;250,9" into [25, 250×9] (mm,count pairs, count defaults to 1). */
+function parseSpacings(raw: string): number[] {
+  const out: number[] = [];
+  for (const part of raw.split(';')) {
+    if (!part) continue;
+    const [mm, count] = part.split(',');
+    const value = parseFloat(mm);
+    const n = count !== undefined ? parseInt(count, 10) : 1;
+    if (Number.isNaN(value) || Number.isNaN(n)) continue;
+    for (let i = 0; i < n; i++) out.push(value);
+  }
+  return out;
 }
 
 /**
- * Parses a BVBS BF2D bending-schedule file (one record per line, '@'-delimited fields).
+ * Parses a BVBS bending-schedule file (one record per line, '@'-delimited
+ * fields). Supports BF2D, BF3D and BFMA records.
  */
 export function parseAbsFile(content: string): ParseResult {
   const records: AbsRecord[] = [];
@@ -43,108 +98,178 @@ export function parseAbsFile(content: string): ParseResult {
   lines.forEach((raw, idx) => {
     const lineNumber = idx + 1;
     const tokens = raw.replace(/@$/, '').split('@');
+    const format = tokens[0] as AbsFormat;
 
-    if (tokens[0] !== 'BF2D') {
-      errors.push({ lineNumber, message: `Expected "BF2D" record marker, got "${tokens[0]}"`, raw });
+    if (!SUPPORTED_FORMATS.includes(format)) {
+      errors.push({
+        lineNumber,
+        message: `Satztyp "${tokens[0]}" wird nicht unterstützt (unterstützt: ${SUPPORTED_FORMATS.join(', ')})`,
+        raw,
+      });
       return;
     }
 
-    const record: Partial<AbsRecord> = {
-      format: tokens[0],
+    const record: Partial<AbsRecord> & { geometry: GeometryElement[]; geometry3d: Vec3[]; matBars: MatBarBlock[] } = {
+      format,
       projectNumber: '',
       drawingNumber: '',
       revision: '',
       position: '',
       steelGrade: '',
       geometry: [],
+      geometry3d: [],
+      matBars: [],
       raw,
       lineNumber,
     };
 
+    type Mode = 'header' | 'geom2d' | 'geom3d' | 'barblock' | 'skip';
+    let mode: Mode = 'header';
+    let geom2d: Geometry2dBuilder | null = null;
+    let geom3d: Geometry3dBuilder | null = null;
+    let barBlock: MatBarBlock | null = null;
+
+    const finishBlocks = (): void => {
+      if (geom3d) geom3d.flush();
+    };
+
     for (let i = 1; i < tokens.length; i++) {
       const tok = tokens[i];
+      if (tok.length === 0) continue;
       const prefix = tok[0];
       const rest = tok.slice(1);
 
-      switch (prefix) {
-        case 'H':
-          record.projectNumber = rest;
-          break;
-        case 'r':
-          record.drawingNumber = rest;
-          break;
-        case 'i':
-          record.revision = rest;
-          break;
-        case 'p':
-          record.position = rest;
-          break;
-        case 'l':
-          record.totalLength = parseFloat(rest);
-          break;
-        case 'n':
-          record.quantity = parseInt(rest, 10);
-          break;
-        case 'e':
-          record.weightPerBar = parseFloat(rest);
-          break;
-        case 'd':
-          record.diameter = parseFloat(rest);
-          break;
-        case 'g':
-          record.steelGrade = rest;
-          break;
-        case 's':
-          record.mandrelDiameter = parseFloat(rest);
-          break;
-        case 'v':
-          // Designer field, not currently used.
-          break;
-        case 'G': {
-          // The remainder of this token is the first geometry token; consume
-          // subsequent tokens until (and excluding) the trailing 'C' token.
-          const geomTokens: string[] = [];
-          if (rest.length > 0) geomTokens.push(rest);
-          let j = i + 1;
-          for (; j < tokens.length; j++) {
-            if (tokens[j][0] === 'C') break;
-            geomTokens.push(tokens[j]);
+      // Block starts (uppercase identifiers) switch the mode.
+      if (prefix >= 'A' && prefix <= 'Z') {
+        switch (prefix) {
+          case 'H':
+            mode = 'header';
+            // 'Hj...' carries the project number in the 'j' sub-field.
+            record.projectNumber = rest.startsWith('j') ? rest.slice(1) : rest;
+            continue;
+          case 'G': {
+            // BFMA bent mats use 'Gx'/'Gy' to say which bars are bent.
+            let geomRest = rest;
+            if (format === 'BFMA' && (geomRest[0] === 'x' || geomRest[0] === 'y') && !/^\d/.test(geomRest[1] ?? '')) {
+              record.bentDirection = geomRest[0].toUpperCase() as 'X' | 'Y';
+              geomRest = geomRest.slice(1);
+            }
+            if (format === 'BF3D') {
+              mode = 'geom3d';
+              geom3d = new Geometry3dBuilder();
+            } else {
+              mode = 'geom2d';
+              geom2d = new Geometry2dBuilder();
+            }
+            // The remainder of the 'G' token is already the first geometry token.
+            if (geomRest.length > 0) {
+              const p = geomRest[0];
+              const v = parseFloat(geomRest.slice(1));
+              if (mode === 'geom3d') geom3d!.add(p, v);
+              else geom2d!.add(p, v);
+            }
+            continue;
           }
-          record.geometry = parseGeometry(geomTokens);
-          i = j - 1;
-          break;
+          case 'X':
+          case 'Y':
+          case 'E': {
+            mode = 'barblock';
+            const m = /^d([\d.]+)(d?)$/.exec(rest);
+            barBlock = {
+              direction: prefix,
+              diameter: m ? parseFloat(m[1]) : NaN,
+              double: m ? m[2] === 'd' : false,
+              x: [0],
+              y: [0],
+              length: [0],
+              spacings: [],
+            };
+            record.matBars.push(barBlock);
+            continue;
+          }
+          case 'C':
+            record.checkCode = parseInt(rest, 10);
+            mode = 'skip';
+            continue;
+          case 'M': // Muffenblock
+          case 'A': // Abstandhalterblock
+          case 'P': // Privatblock
+            mode = 'skip';
+            continue;
+          default:
+            mode = 'skip';
+            continue;
         }
-        case 'C':
-          record.checkCode = parseInt(rest, 10);
+      }
+
+      // Lowercase tokens: meaning depends on the current block.
+      if (mode === 'geom2d') {
+        geom2d!.add(prefix, parseFloat(rest));
+        continue;
+      }
+      if (mode === 'geom3d') {
+        geom3d!.add(prefix, parseFloat(rest));
+        continue;
+      }
+      if (mode === 'barblock' && barBlock) {
+        switch (prefix) {
+          case 'x': barBlock.x = parsePair(rest); break;
+          case 'y': barBlock.y = parsePair(rest); break;
+          case 'l': barBlock.length = parsePair(rest); break;
+          case 'e': barBlock.spacings = parseSpacings(rest); break;
+          case 'w': barBlock.angle = parseFloat(rest); break;
+          case 'z': barBlock.z = parseFloat(rest); break;
+          default: break;
+        }
+        continue;
+      }
+      if (mode === 'skip') continue;
+
+      // Header fields.
+      switch (prefix) {
+        case 'r': record.drawingNumber = rest; break;
+        case 'i': record.revision = rest; break;
+        case 'p': record.position = rest; break;
+        case 'l': record.totalLength = parseFloat(rest); break;
+        case 'n': record.quantity = parseInt(rest, 10); break;
+        case 'e': record.weightPerBar = rest.length > 0 ? parseFloat(rest) : undefined; break;
+        case 'd': record.diameter = parseFloat(rest); break;
+        case 'g': record.steelGrade = rest; break;
+        case 's': record.mandrelDiameter = parseFloat(rest); break;
+        case 'm': record.matType = rest; break;
+        case 'b': record.matWidth = parseFloat(rest); break;
+        case 'v': // Verfasser — unused.
+        case 'a': // Lage — unused.
+        case 't': // Delta l gestaffelte Bewehrung — unused.
+        case 'c': // Staffelgruppe — unused.
           break;
         default:
-          // Unknown field, ignore.
           break;
       }
     }
 
-    const numericFields: Array<[keyof AbsRecord, string]> = [
-      ['position', 'position (p)'],
-      ['totalLength', 'length (l)'],
-      ['quantity', 'quantity (n)'],
-      ['weightPerBar', 'weight (e)'],
-      ['diameter', 'diameter (d)'],
-      ['mandrelDiameter', 'mandrel diameter (s)'],
-    ];
+    finishBlocks();
+    record.geometry = geom2d?.elements ?? [];
+    record.geometry3d = geom3d?.vectors ?? [];
 
-    let invalid: string | null = null;
-    for (const [field, label] of numericFields) {
-      const value = record[field];
-      if (field === 'position') {
-        if (!value) invalid = label;
-      } else if (typeof value !== 'number' || Number.isNaN(value)) {
-        invalid = label;
+    // Validation.
+    const problems: string[] = [];
+    if (!record.position) problems.push('Position (p)');
+    if (typeof record.totalLength !== 'number' || Number.isNaN(record.totalLength)) problems.push('Länge (l)');
+    if (typeof record.quantity !== 'number' || Number.isNaN(record.quantity)) problems.push('Anzahl (n)');
+    if (record.weightPerBar !== undefined && Number.isNaN(record.weightPerBar)) problems.push('Gewicht (e)');
+    if (format !== 'BFMA') {
+      if (typeof record.diameter !== 'number' || Number.isNaN(record.diameter)) problems.push('Durchmesser (d)');
+      if (typeof record.mandrelDiameter !== 'number' || Number.isNaN(record.mandrelDiameter)) {
+        problems.push('Biegerollendurchmesser (s)');
       }
-      if (invalid) break;
+    } else {
+      record.diameter ??= 0;
+      record.mandrelDiameter ??= 0;
     }
 
-    if (invalid) {
-      errors.push({ lineNumber, message: `Missing or invalid ${invalid}`, raw });
+    if (problems.length > 0) {
+      errors.push({ lineNumber, message: `Fehlende/ungültige Felder: ${problems.join(', ')}`, raw });
       return;
     }
 

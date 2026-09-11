@@ -11,8 +11,13 @@
       <header>
         <h1>ABS Bewehrungsliste – Compliance Check</h1>
         <p class="subtitle">
-          Lädt eine .abs-Biegeliste (BVBS BF2D-Format) und prüft Gewicht, Geometrie und
-          Biegeradien gegen SIA 262. Alles läuft lokal im Browser, nichts wird hochgeladen.
+          Lädt eine .abs-Biegeliste und prüft Gewicht, Geometrie und Biegeradien.
+          Alles läuft lokal im Browser, nichts wird hochgeladen.
+        </p>
+        <p class="norm-tags">
+          <span class="tag">SIA 262:2025 · Ziff. 5.2.4.1</span>
+          <span class="tag">BVBS-Richtlinie 3.1</span>
+          <span class="tag">BF2D · BF3D · BFMA</span>
         </p>
       </header>
 
@@ -33,12 +38,27 @@
         <p class="hint">Klicken Sie auf eine Zeile für die Geometrie-Detailansicht.</p>
         <div id="positions-table"></div>
       </section>
-
-      <section id="detail-section" hidden>
-        <h2 id="detail-title" hidden></h2>
-        <div id="detail-content"></div>
-      </section>
     </div>
+
+    <dialog id="detail-dialog">
+      <div class="dialog-header">
+        <h2 id="detail-title"></h2>
+        <button id="detail-close" type="button" aria-label="Schliessen">×</button>
+      </div>
+      <div id="detail-content"></div>
+    </dialog>
+    <footer class="site-footer">
+      <div class="footer-inner">
+        <p class="disclaimer">
+          Jegliche Haftung für Schäden, die durch die Nutzung dieser Software entstehen, wird
+          ausgeschlossen. Die Software ist nicht zertifiziert und ersetzt keine professionelle Prüfung.
+        </p>
+        <p class="footer-meta">
+          Prüfgrundlage: SIA 262:2025 (in Kraft seit 1.11.2025) und SSHV/SIA-Richtlinie
+          Betonstahlverarbeitung 2025 · Datenformat: BVBS-Richtlinie 3.1
+        </p>
+      </div>
+    </footer>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

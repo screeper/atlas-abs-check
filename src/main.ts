@@ -11,17 +11,23 @@ const summarySection = document.querySelector<HTMLElement>('#summary-section')!;
 const overallSummary = document.querySelector<HTMLElement>('#overall-summary')!;
 const positionsSection = document.querySelector<HTMLElement>('#positions-section')!;
 const positionsContainer = document.querySelector<HTMLElement>('#positions-table')!;
-const detailSection = document.querySelector<HTMLElement>('#detail-section')!;
+const detailDialog = document.querySelector<HTMLDialogElement>('#detail-dialog')!;
 const detailTitle = document.querySelector<HTMLElement>('#detail-title')!;
 const detailContent = document.querySelector<HTMLElement>('#detail-content')!;
+const detailClose = document.querySelector<HTMLButtonElement>('#detail-close')!;
 
 let records: AbsRecord[] = [];
 
 function showDetail(record: AbsRecord): void {
   renderDetail(record, detailContent, detailTitle);
-  detailSection.hidden = false;
-  detailSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  detailDialog.showModal();
 }
+
+detailClose.addEventListener('click', () => detailDialog.close());
+// Click on the backdrop (outside the dialog box) closes the modal.
+detailDialog.addEventListener('click', (ev) => {
+  if (ev.target === detailDialog) detailDialog.close();
+});
 
 fileInput.addEventListener('change', () => {
   const file = fileInput.files?.[0];
@@ -48,7 +54,7 @@ fileInput.addEventListener('change', () => {
       summarySection.hidden = true;
       positionsSection.hidden = true;
     }
-    detailSection.hidden = true;
+    detailDialog.close();
   };
   reader.readAsText(file);
 });
